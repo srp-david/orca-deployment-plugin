@@ -107,7 +107,7 @@ declare module 'orca' {
       input: { step: JobStep; target: string; spec?: string; run?: string; code?: string; backup?: boolean; purpose?: 'configCheck' }
       output: { jobId: string }
     }
-    /** 대상 저장소 main 에 최근 병합된 PR. */
+    /** 대상 저장소 main 에 최근 병합된 PR (병합 시각 최신순). */
     'prs.recent': { input: { target: string }; output: RecentPr[] }
     'job.get': { input: { id: string }; output: Job | null }
     'jobs.recent': { output: Job[] }

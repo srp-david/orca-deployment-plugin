@@ -77,18 +77,163 @@ export async function viewPr(repo: string, n: number): Promise<PullRequest> {
 
 export type MergedPr = { number: number; title: string; mergedAt: string; mergeCommit: string | null }
 
-/** 대상 저장소의 main 에 최근 병합된 PR (최근 것부터). */
-export async function mergedPrs(repo: string, base: string, limit = 10): Promise<MergedPr[]> {
-  const r = await exec(
-    'gh',
-    ['pr', 'list', '--state', 'merged', '--base', base, '--limit', String(limit), '--json', 'number,title,mergedAt,mergeCommit'],
-    { cwd: toNative(repo), timeoutMs: 30000 }
-  )
-  if (r.code !== 0) throw new Stop(`병합된 PR 목록을 받지 못함: ${r.err.trim().split('\n')[0] ?? ''}`)
-  const list = JSON.parse(r.out.toString('utf8')) as { number: number; title?: string; mergedAt?: string; mergeCommit?: { oid?: string } | null }[]
-  return list
-    .map((p) => ({ number: p.number, title: p.title ?? '', mergedAt: p.mergedAt ?? '', mergeCommit: p.mergeCommit?.oid ?? null }))
-    .sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : a.mergedAt > b.mergedAt ? -1 : 0))
+const MAX_MERGED_PR_PAGES = 10
+
+const MERGED_PRS_QUERY =
+  'query($owner:String!,$repo:String!,$base:String!,$limit:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequests(states:[MERGED],baseRefName:$base,orderBy:{field:UPDATED_AT,direction:DESC},first:$limit,after:$after){nodes{number title mergedAt updatedAt mergeCommit{oid}}pageInfo{hasNextPage endCursor}}}}'
+
+function normalizeLimit(limit: number): number {
+  if (!Number.isFinite(limit)) return 0
+  const n = Math.floor(limit)
+  return n > 0 ? n : 0
+}
+
+/**
+ * 병합 시각 최신순 조회에 쓸 `gh api graphql` 인자.
+ * GitHub API 는 mergedAt 정렬을 제공하지 않고 `gh pr list` 기본은 createdAt 순이라, 먼저 열렸다가 나중에
+ * 병합된 PR 이 limit 밖으로 잘린다. 병합하면 updatedAt 도 함께 갱신되므로(updatedAt >= mergedAt)
+ * UPDATED_AT 내림차순으로 조회하고 필요하면 다음 페이지까지 이어 받은 뒤 mergedAt 내림차순으로 잘라낸다.
+ */
+export function mergedPrsArgs(base: string, limit = 10, after?: string | null): string[] {
+  const count = normalizeLimit(limit)
+  const fetchLimit = Math.min(100, Math.max(count * 5, 50))
+  const args = [
+    'api',
+    'graphql',
+    '-F',
+    'owner={owner}',
+    '-F',
+    'repo={repo}',
+    '-f',
+    `base=${base}`,
+    '-F',
+    `limit=${fetchLimit}`,
+    '-f',
+    `query=${MERGED_PRS_QUERY}`
+  ]
+  if (after) args.push('-f', `after=${after}`)
+  return args
+}
+
+type MergedPrNode = MergedPr & { updatedAt: string | null }
+type MergedPrPage = {
+  items: MergedPrNode[]
+  hasNextPage: boolean
+  endCursor: string | null
+  lastUpdatedAt: string | null
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+function firstGraphqlError(errors: unknown): string | null {
+  if (!Array.isArray(errors) || errors.length === 0) return null
+  for (const e of errors) {
+    if (isRecord(e) && typeof e.message === 'string' && e.message.trim()) return e.message.trim()
+  }
+  return 'GraphQL 오류'
+}
+
+function mergedTimestamp(iso: string): number {
+  const ms = Date.parse(iso)
+  return Number.isNaN(ms) ? -Infinity : ms
+}
+
+function compareMergedPr(a: MergedPr, b: MergedPr): number {
+  const at = mergedTimestamp(a.mergedAt)
+  const bt = mergedTimestamp(b.mergedAt)
+  if (at !== bt) return bt > at ? 1 : -1
+  return b.number - a.number
+}
+
+function parseMergedPrPage(raw: string): MergedPrPage {
+  let j: unknown
+  try {
+    j = JSON.parse(raw)
+  } catch {
+    throw new Stop('병합된 PR 목록을 받지 못함: 응답을 읽지 못함')
+  }
+  if (!isRecord(j)) throw new Stop('병합된 PR 목록을 받지 못함: 응답 형식이 올바르지 않음')
+  const err = firstGraphqlError(j.errors)
+  if (err) throw new Stop(`병합된 PR 목록을 받지 못함: ${err}`)
+  const data = isRecord(j.data) ? j.data : null
+  const repo = data && isRecord(data.repository) ? data.repository : null
+  const prs = repo && isRecord(repo.pullRequests) ? repo.pullRequests : null
+  const nodes = prs?.nodes
+  if (!Array.isArray(nodes)) throw new Stop('병합된 PR 목록을 받지 못함: 응답 형식이 올바르지 않음')
+
+  const items: MergedPrNode[] = []
+  for (const p of nodes) {
+    if (!isRecord(p) || typeof p.number !== 'number') continue
+    const mc = isRecord(p.mergeCommit) && typeof p.mergeCommit.oid === 'string' ? p.mergeCommit.oid : null
+    items.push({
+      number: p.number,
+      title: typeof p.title === 'string' ? p.title : '',
+      mergedAt: typeof p.mergedAt === 'string' ? p.mergedAt : '',
+      mergeCommit: mc,
+      updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : null
+    })
+  }
+  const pageInfo = isRecord(prs?.pageInfo) ? prs.pageInfo : null
+  const hasNextPage = pageInfo?.hasNextPage === true
+  const endCursor = typeof pageInfo?.endCursor === 'string' && pageInfo.endCursor !== '' ? pageInfo.endCursor : null
+  const lastUpdatedAt = items.length ? items[items.length - 1].updatedAt : null
+  return { items, hasNextPage, endCursor, lastUpdatedAt }
+}
+
+/** GraphQL 응답을 병합 시각(mergedAt) 최신순(같으면 PR 번호 큰 순)으로 정렬해 상위 limit 개를 돌려준다. */
+export function parseMergedPrs(raw: string, limit = 10): MergedPr[] {
+  const count = normalizeLimit(limit)
+  if (count <= 0) return []
+  return parseMergedPrPage(raw)
+    .items.map(({ number, title, mergedAt, mergeCommit }) => ({ number, title, mergedAt, mergeCommit }))
+    .sort(compareMergedPr)
+    .slice(0, count)
+}
+
+/** 대상 저장소의 base 브랜치에 최근 병합된 PR (병합 시각 최신순). */
+export async function mergedPrs(repo: string, base: string, limit = 10, run: typeof exec = exec): Promise<MergedPr[]> {
+  const count = normalizeLimit(limit)
+  if (count <= 0) return []
+  const byNumber = new Map<number, MergedPr>()
+  const seenCursors = new Set<string>()
+  let after: string | null = null
+
+  for (let pageNo = 0; pageNo < MAX_MERGED_PR_PAGES; pageNo++) {
+    const r = await run('gh', mergedPrsArgs(base, count, after), { cwd: toNative(repo), timeoutMs: 30000 })
+    if (r.code !== 0) {
+      let why = r.err.trim().split('\n')[0] ?? ''
+      if (!why) {
+        try {
+          const j: unknown = JSON.parse(r.out.toString('utf8'))
+          if (isRecord(j)) why = firstGraphqlError(j.errors) ?? ''
+        } catch {
+          // 출력이 JSON 이 아니면 비워 둔다
+        }
+      }
+      throw new Stop(`병합된 PR 목록을 받지 못함: ${why}`)
+    }
+    const page = parseMergedPrPage(r.out.toString('utf8'))
+    for (const p of page.items) {
+      if (!byNumber.has(p.number))
+        byNumber.set(p.number, { number: p.number, title: p.title, mergedAt: p.mergedAt, mergeCommit: p.mergeCommit })
+    }
+    if (!page.hasNextPage || !page.endCursor || seenCursors.has(page.endCursor)) break
+
+    const sorted = [...byNumber.values()].sort(compareMergedPr)
+    const nthMergedMs = sorted.length >= count ? mergedTimestamp(sorted[count - 1].mergedAt) : -Infinity
+    const lastUpdatedMs = page.lastUpdatedAt ? Date.parse(page.lastUpdatedAt) : Number.NaN
+    // 유효 병합 PR 이 아직 count 미만이면 계속 조회한다.
+    // count 건 이상 모였고 마지막 노드의 updatedAt < count 번째 mergedAt 이면, 이후 페이지의 모든 PR 은
+    // mergedAt <= updatedAt <= lastUpdatedAt < nthMergedAt 이므로 더 조회하지 않고 종료한다.
+    if (Number.isFinite(nthMergedMs) && !Number.isNaN(lastUpdatedMs) && lastUpdatedMs < nthMergedMs) break
+
+    seenCursors.add(page.endCursor)
+    after = page.endCursor
+  }
+
+  return [...byNumber.values()].sort(compareMergedPr).slice(0, count)
 }
 
 /** PR 본문에서 "반영 시 주의" 절만 꺼낸다(제목 줄부터 같은 단계 이상의 다음 제목 전까지). */

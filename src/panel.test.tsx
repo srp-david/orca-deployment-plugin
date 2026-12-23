@@ -191,6 +191,31 @@ test('PR 을 누르면 고르기만 하고, 반영 목록 만들기를 눌러야
   await v.unmount()
 })
 
+test('PR 목록은 번호가 오래돼도 병합 시각 최신순 그대로 보여 주고 고를 수 있다', async () => {
+  const v = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'workspace.detect': { target: 'myapp', candidates: ['myapp'], known: true, name: 'my-app', path: 'C:/work/repos/my-app' },
+        'targets.list': targets,
+        'jobs.recent': [],
+        'runs.list': [],
+        'prs.recent': [
+          { number: 40, title: 'PR 40', mergedAt: '2026-11-07T02:30:00Z', deploy: null },
+          { number: 55, title: 'PR 55', mergedAt: '2026-11-07T01:00:00Z', deploy: 'deployed' }
+        ]
+      }
+    })
+  })
+  await v.settled()
+  const drawn = JSON.stringify(v.tree())
+  const i40 = drawn.indexOf('#40 PR 40')
+  const i55 = drawn.indexOf('#55 PR 55')
+  assert.ok(i40 >= 0 && i55 >= 0 && i40 < i55, '병합 시각이 더 최근인 #40 이 #55 보다 위에 나와야 한다')
+  await v.press({ label: '#40 PR 40' })
+  assert.equal(v.valueOf({ label: 'PR 번호 또는 커밋' }), '#40')
+  await v.unmount()
+})
+
 test('초기화: 고른 PR·준비 확인·반영 목록을 비운다', async () => {
   const { v } = await planned('backedUp')
   assert.ok(v.find({ text: /My App에 2개 업로드$/ }))
