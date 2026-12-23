@@ -10,7 +10,7 @@
 |---|---|
 | 이 README | 설치부터 첫 반영까지, 되돌리기, 안전장치, 문제 해결 |
 | [docs/target-config.md](docs/target-config.md) | 대상 설정 항목, 경로 매핑, Java 빌드 출력, 손 처리 규칙 |
-| [docs/cli-and-skill.md](docs/cli-and-skill.md) | CLI, Claude Code 스킬 |
+| [docs/cli.md](docs/cli.md) | CLI |
 | [docs/development.md](docs/development.md) | 구조, 시험, 데이터 위치 |
 | [GLOSSARY.md](GLOSSARY.md) | 용어 |
 | [docs/adr/](docs/adr/) | 구조를 정한 이유 |
