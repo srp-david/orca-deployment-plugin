@@ -2,20 +2,19 @@
 
 ## 구조
 
-![운영 반영 구조: 패널이 워커에 요청하고, 워커와 Claude 스킬이 띄운 CLI 프로세스가 엔진으로 메인 체크아웃·운영 FTP·자격 증명 관리자를 다루며, 진행은 run·작업 기록으로 워커가 읽는다](diagrams/architecture.png)
+![운영 반영 구조: 패널이 워커에 요청하고, 워커가 띄운 CLI 프로세스가 엔진으로 메인 체크아웃·운영 FTP·자격 증명 관리자를 다루며, 진행은 run·작업 기록으로 워커가 읽는다](diagrams/architecture.png)
 
 ```
 src/engine/          엔진(TS, 빌드 단계 없음) — 대상 설정, git, FTP(curl), 자격 증명, plan·백업·업로드·대조·되돌리기, run 기록, 백업 정리(prune.ts), 작업 기록, class 파일 상수 읽기(classfile.ts), 대상 설정 공유 형식(share.ts), 저장소 구조로 설정 제안(suggest.ts)
-src/cli.ts           CLI. 스킬과 워커가 같은 엔진을 이 명령으로 부름
+src/cli.ts           CLI. 워커가 같은 엔진을 이 명령으로 부름
 src/worker.ts        플러그인 워커. 짧은 일은 엔진을 직접, 운영 FTP 단계는 CLI 프로세스를 따로 띄움(ADR 0002)
 src/panel.tsx        패널(Orca components)
 src/protocol.ts      패널↔워커 요청·이벤트 약속
 src/config-verdict.ts  "설정 확인" 판정(패널·워커가 같이 씀, Node API 없음)
 src/conn-verdict.ts    "접속 확인" 결과(curl 종료 코드)를 사람이 읽을 말로
 src/open-panel.ts    상태 표시줄 → 패널 열기(Orca CLI `orca plugin open`)
-skill/               Claude Code 스킬과 확인 훅, 설치 스크립트
 examples/            대상 설정 예시
-test/                엔진 단위·안전 시험, 훅 시험, e2e, 시험 FTP 서버
+test/                엔진 단위·안전 시험, e2e, 시험 FTP 서버
 ```
 
 TypeScript 는 빌드하지 않습니다. Node 24 의 타입 제거로 바로 실행하고, Orca 도 `.ts` 를 그대로 불러옵니다. 플러그인 타입은 `orca plugin types .` 로 `.orca/types/` 에 받습니다(저장소에는 올리지 않음).
@@ -23,7 +22,7 @@ TypeScript 는 빌드하지 않습니다. Node 24 의 타입 제거로 바로 �
 ## 시험
 
 ```powershell
-node --test test/*.spec.ts   # 엔진 단위·안전 회귀·백업 정리·스킬 훅·패널 열기·설정 확인·접속 확인 판정
+node --test test/*.spec.ts   # 엔진 단위·안전 회귀·백업 정리·패널 열기·설정 확인·접속 확인 판정
 orca plugin test .           # 패널·워커(mock host)
 orca plugin check .          # 패널을 워커와 함께 한 번 그리기
 node test/e2e.ts             # 임시 저장소 + 시험 FTP 로 CLI 전체 흐름
